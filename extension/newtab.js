@@ -1,10 +1,12 @@
 import { api, post, blobUrl, askInPanel } from "./api.js";
 import { renderToast } from "./toast.js";
+import { mountNeeds } from "./needs.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const slugify = (s) => String(s || "").toLowerCase().replace(/[^a-z]+/g, "-").replace(/^-|-$/g, "");
 let pollTimer = null;
+let needs = null;
 
 function showEmpty(title, text, actions = []) {
   $("brief").hidden = true;
@@ -42,16 +44,43 @@ const sourceLink = (s) => (s && s.url && /^https?:/.test(s.url))
   ? `<a class="src" href="${esc(s.url)}" target="_blank" rel="noreferrer">${esc(s.label || "Open")}</a>` : "";
 
 // The helper says how to sign in again (`daybreak login`); backticks become <code>.
-const authFix = (state) => esc(state?.auth_fix || "Open Terminal and run `daybreak login`.").replace(/`([^`]+)`/g, "<code>$1</code>");
+
+// Sign Daybreak in to Claude again: the helper starts the login and hands back the page to open, here in this browser.
+let signingIn = false;
+async function signIn(say) {
+  if (signingIn) return;
+  signingIn = true;
+  say("Starting the sign-in…");
+  try {
+    const r = await post("/api/auth/login", { open: false });
+    if (r.url) chrome.tabs.create({ url: r.url });
+    if (r.error) throw new Error(r.error);
+    say(r.url ? "Finish signing in on the page that just opened. Daybreak carries on by itself." : "Waiting for the sign-in to finish…");
+    for (let i = 0; i < 110; i++) {  // the helper gives the page five minutes
+      await new Promise((ok) => setTimeout(ok, 3000));
+      const st = await api("/api/state").catch(() => null);
+      if (st?.signin?.error) throw new Error(st.signin.error);
+      if (st && !st.signin?.running) break;
+    }
+    signingIn = false;
+    return load();
+  } catch (e) {
+    say(e.message);
+  }
+  signingIn = false;
+}
 
 // When the Claude Code login has expired nothing can be read, so say that plainly instead of a row of ✕.
 function authWarning(state) {
   const a = state?.claude_auth;
   const box = document.getElementById("auth-warn");
   if (!a || a.ok !== false) { box.hidden = true; return false; }
+  if (signingIn) return true;  // leave the progress message alone
   const since = new Date(a.since * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  box.innerHTML = `<strong>Claude sign-in expired</strong> (since ${esc(since)}), so Daybreak can't read your sources. ` +
-    authFix(state);
+  box.innerHTML = `<strong>Claude sign-in expired</strong> (since ${esc(since)}), so Daybreak can't read your sources.
+    <button class="mini primary" id="signin-btn">Sign in again</button> <span id="signin-msg"></span>
+    <div class="auth-alt">Or open Terminal and run <code>${esc(state.login_command || "daybreak login")}</code>.</div>`;
+  box.querySelector("#signin-btn").onclick = () => signIn((text) => (box.querySelector("#signin-msg").textContent = text));
   box.hidden = false;
   return true;
 }
@@ -83,36 +112,11 @@ function renderPush(b) {
   $("sticker").onclick = () => ask(push[0]?.prompt || push[0]?.headline);
 }
 
-function renderTodos(b) {
-  const todos = b.todos || [];
-  $("todo-row").hidden = !todos.length;
-  const draw = () => {
-    const done = todos.filter((t) => t.done).length;
-    $("todo-progress").textContent = `${done} / ${todos.length} completed`;
-    $("todos").innerHTML = todos.map((t) => `
-      <li class="${t.done ? "done" : ""}" data-id="${esc(t.id)}">
-        <input type="checkbox" ${t.done ? "checked" : ""} aria-label="Mark done">
-        <div>
-          <div class="t">${esc(t.text)}</div>
-          ${t.detail ? `<div class="d">${esc(t.detail)}</div>` : ""}
-          <div class="acts">
-            ${t.prompt ? `<button class="ask-btn"><span>Ask Daybreak</span><span class="arr">→</span></button>` : ""}
-            ${sourceLink(t.source)}
-          </div>
-        </div>
-      </li>`).join("") + (todos.length && done === todos.length ? `<li class="all-done">You completed all your to-dos!</li>` : "");
-    $("todos").querySelectorAll("li[data-id]").forEach((li) => {
-      const t = todos.find((x) => x.id === li.dataset.id);
-      li.querySelector("input").onchange = async (e) => {
-        t.done = e.target.checked ? 1 : 0;
-        draw();
-        await post(`/api/todos/${t.id}`, { done: !!t.done }).catch(() => {});
-      };
-      const btn = li.querySelector(".ask-btn");
-      if (btn) btn.onclick = () => ask(t.prompt);
-    });
-  };
-  draw();
+// What you owe and what you're waiting on: today's to-dos first, then everything else still open, kept live.
+function renderNeeds() {
+  if (needs) return needs.refresh();
+  needs = mountNeeds({ mine: $("todos"), waiting: $("waiting"), meta: $("todo-progress"), waitingMeta: $("waiting-meta"),
+                       waitingRow: $("waiting-row") });
 }
 
 function renderUpdates(b) {
@@ -218,7 +222,7 @@ async function renderBrief(b, state, meetings) {
   }
 
   renderPush(b);
-  renderTodos(b);
+  renderNeeds();
   renderUpdates(b);
   renderDay(b, meetings);
   renderAhead(b);
@@ -245,8 +249,10 @@ async function load(day) {
     const st = b.state || {};
     if (authWarning(st)) {
       return showEmpty("Claude needs you to sign in again",
-        "Your Claude Code sign-in has expired, so Daybreak can't read your sources or write today's brief.\n" + authFix(st),
-        [{ label: "Try again", onClick: () => load() }]);
+        "Your Claude Code sign-in has expired, so Daybreak can't read your sources or write today's brief.\n" +
+          `Sign in again here, or open Terminal and run <code>${esc(st.login_command || "daybreak login")}</code>.`,
+        [{ label: "Sign in again", onClick: () => signIn((text) => ($("empty-text").textContent = text)) },
+         { label: "Try again", secondary: true, onClick: () => load() }]);
     }
     const busy = (st.activity || []).length;
     clearTimeout(pollTimer);
@@ -266,6 +272,26 @@ $("refresh").onclick = async () => {
   await post("/api/brief/generate").catch(() => {});
   showEmpty("Writing your brief…", "Reading your sources and writing a fresh brief. This takes a minute or two.");
   setTimeout(() => load(), 3000);
+};
+// The week in review: open the latest one, or write one when there is none yet (or on shift-click).
+$("review").onclick = async (e) => {
+  const btn = $("review");
+  const last = await api("/api/review").catch(() => ({}));
+  if (last.url && !e.shiftKey && !last.busy) return chrome.tabs.create({ url: last.url });
+  if (!last.busy) await post("/api/review/generate").catch(() => {});
+  btn.textContent = "Writing your week in review…";
+  btn.disabled = true;
+  for (let i = 0; i < 100; i++) {
+    await new Promise((ok) => setTimeout(ok, 4000));
+    const now = await api("/api/review").catch(() => ({ busy: true }));
+    if (now.busy) continue;
+    btn.disabled = false;
+    btn.textContent = now.error ? "Week in review failed. Try again" : "Week in review";
+    if (!now.error && now.url && now.url !== last.url) chrome.tabs.create({ url: now.url });
+    return;
+  }
+  btn.disabled = false;
+  btn.textContent = "Week in review";
 };
 $("open-chat").onclick = () => askInPanel("");
 $("settings").onclick = () => chrome.runtime.openOptionsPage();

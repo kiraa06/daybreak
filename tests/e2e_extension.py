@@ -38,6 +38,15 @@ def check(name, ok, detail=""):
     print(f"{'PASS' if ok else 'FAIL'}  {name}  {detail}")
 
 
+def settle(page, expr: str, timeout: float = 15) -> bool:
+    """Wait until a page expression is true. Extension pages forbid the eval that wait_for_function uses, so poll."""
+    for _ in range(int(timeout * 4)):
+        if page.evaluate(expr):
+            return True
+        page.wait_for_timeout(250)
+    return False
+
+
 def start_helper():
     """Seed a demo data folder and serve it on its own port; returns (process, data folder)."""
     proc = subprocess.Popen([sys.executable, str(ROOT / "docs/make_demo.py"), "--serve", f"--port={PORT}"], cwd=ROOT,
@@ -98,12 +107,33 @@ def run(home: Path):
         check("new tab shows the brief", brief_visible,
               page.text_content("#title-day") if brief_visible else page.text_content("#empty-title"))
         if brief_visible:
-            page.wait_for_function("document.querySelector('#painting').classList.contains('loaded')", timeout=15000)
-            page.wait_for_timeout(1200)  # let the painting finish fading in
+            if settle(page, "document.querySelector('#painting').classList.contains('loaded')"):  # needs the network
+                page.wait_for_timeout(1200)  # let the painting finish fading in
             sections = page.evaluate("[...document.querySelectorAll('main#brief section')].filter(s => !s.hidden)"
                                      ".map(s => (s.querySelector('h2')||{}).textContent).filter(Boolean)")
             check("brief sections render", len(sections) >= 3, ", ".join(sections))
             page.screenshot(path=str(OUT / "brief.png"), full_page=False)
+
+            # The Needs-you list: what is open, who is waited on, and done / undo against the helper.
+            page.wait_for_selector("#todos li.need")
+            open_rows = page.locator("#todos li.need:not(.done)").count()
+            waiting = page.locator("#waiting li.need").count()
+            check("the Needs-you list shows what is open and what others owe", open_rows == 5 and waiting == 2,
+                  f"{open_rows} open, {waiting} waited on")
+            page.click("#todos li.need:not(.done) input")
+            page.wait_for_selector("#todos li.gone")
+            settle(page, "document.querySelector('#todo-progress').textContent.startsWith('4 open')", 5)
+            badge = ""
+            for _ in range(40):
+                badge = sw.evaluate("chrome.action.getBadgeText({})")
+                if badge == "4":
+                    break
+                page.wait_for_timeout(500)
+            check("ticking one takes it off the list, and the toolbar badge counts what is left", badge == "4", f"badge {badge!r}")
+            page.screenshot(path=str(OUT / "needs.png"), full_page=False)
+            page.click("#todos li.gone [data-a=undo]")
+            back = settle(page, "document.querySelector('#todo-progress').textContent.startsWith('5 open')", 5)
+            check("Undo puts it back", back and page.locator("#todos li.need:not(.done):not(.gone)").count() == 5)
 
         # Queue a meeting pop-up due now (in the isolated helper) and wait for the extension to show it on a web page.
         db = sqlite3.connect(str(home / "daybreak.db"))

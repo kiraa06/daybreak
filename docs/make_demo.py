@@ -32,6 +32,7 @@ config.CONFIG_PATH.write_text(config.DEFAULT_CONFIG.replace(f"port = {config.DEF
 
 from daybreak.brief import fetch_painting  # noqa: E402
 from daybreak.db import DB, new_id  # noqa: E402
+from daybreak.pipeline import loop_id  # noqa: E402
 
 TZ = config.load().tz
 NOW = datetime.now(TZ)
@@ -100,6 +101,27 @@ MEETINGS = [("m1", "Design crit", 9, 30, ["Ines Duarte", "Theo Vasquez", "Robin 
             ("m2", "1:1 with Maya", 11, 0, ["Maya Chen", "Robin Okafor"]),
             ("m3", "Pricing review", 15, 0, ["Maya Chen", "Priya Raman", "Robin Okafor", "Sam Ortiz"]),
             ("m4", "Onboarding standup", 16, 30, ["Theo Vasquez", "Ines Duarte", "Robin Okafor"])]
+def ago(days: int) -> str:
+    return (NOW - timedelta(days=days)).date().isoformat()
+
+
+# Workstreams behind the Needs-you list: (slug, title, overview, item (ref, source, title, url), open loops).
+WORKSTREAMS = [
+    ("mobile-onboarding-v2", "Mobile Onboarding v2", "QA is nearly through; the release branch waits on one copy decision.",
+     ("slack:T1:C1:1700000000.000100", "slack", "#onboarding", "https://example.com/slack"),
+     [{"kind": "request", "who": "me", "to": "Theo Vasquez", "text": "Decide the step three copy", "since": ago(1)},
+      {"kind": "commitment", "who": "Ines Duarte", "to": "me", "text": "Send the retest results for the permissions dialog",
+       "since": ago(2)}]),
+    ("warehouse-migration", "Warehouse Migration", "Waiting on platform for a cutover window before the contract renews.",
+     ("gmail:cutover", "gmail", "Cutover window", "https://example.com/mail"),
+     [{"kind": "commitment", "who": "me", "to": "Sam Ortiz", "text": "Send the list of tables to migrate first", "since": ago(5)},
+      {"kind": "request", "who": "Sam Ortiz", "to": "me", "text": "Confirm the cutover window", "since": ago(7)}]),
+    ("pricing-page-refresh", "Pricing Page Refresh", "Tier cards are signed off; churn numbers are the last open piece.",
+     ("jira:ANA-212", "atlassian", "ANA-212 Churn by plan", "https://example.com/ANA-212"),
+     [{"kind": "request", "who": "me", "to": "Maya Chen", "text": "Share September churn split by plan", "since": ago(0)}]),
+]
+TODO_LOOPS = {1: ("mobile-onboarding-v2", "Decide the step three copy")}  # to-do index → the loop it came from
+
 CHAT = [("user", "What should I focus on today?"),
         ("assistant", "**The pricing review at 3:00 is the day's center of gravity.** Maya wants September churn by plan, "
                       "and the query behind it still double-counts annual upgrades (per ANA-212).\n\n"
@@ -115,8 +137,19 @@ def seed() -> None:
     db.x("INSERT OR REPLACE INTO briefs(day, data, painting, created) VALUES(?,?,?,?)",
          (DAY, json.dumps(BRIEF), json.dumps(painting), time.time()))
     for i, (text, detail, source) in enumerate(TODOS):
-        db.x("INSERT INTO todos(id, day, text, detail, prompt, position, source, done) VALUES(?,?,?,?,?,?,?,?)",
-             (new_id(), DAY, text, detail, f"Help me: {text}", i, json.dumps(source), 1 if i == 3 else 0))
+        slug, loop = TODO_LOOPS.get(i, ("", ""))
+        db.x("INSERT INTO todos(id, day, text, detail, prompt, position, source, done, done_at, slug, loop, since) "
+             "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+             (new_id(), DAY, text, detail, f"Help me: {text}", i, json.dumps(source), 1 if i == 3 else 0,
+              time.time() if i == 3 else 0, slug, loop_id(loop) if loop else "", DAY))
+    for slug, title, overview, (ref, source, item_title, url), loops in WORKSTREAMS:
+        for l in loops:
+            l["ref"] = ref
+        db.x("INSERT INTO workstreams(slug, title, overview, state, open_loops, created, updated) VALUES(?,?,?,?,?,?,?)",
+             (slug, title, overview, "active", json.dumps(loops), time.time() - 14 * 86400, time.time() - 900))
+        db.x("INSERT INTO items(ref, source, title, state, url, updated) VALUES(?,?,?,?,?,?)",
+             (ref, source, item_title, "open", url, time.time() - 900))
+        db.x("INSERT INTO memberships(slug, ref, conf, added) VALUES(?,?,0.9,?)", (slug, ref, time.time()))
     for mid, title, h, m, people in MEETINGS:
         db.x("INSERT INTO meetings(id, title, start, end, attendees, join_url, updated) VALUES(?,?,?,?,?,?,?)",
              (mid, title, at(h, m), at(h, m) + 1800, json.dumps(people), "https://example.com/meet", time.time()))

@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -76,6 +77,19 @@ def login_env() -> dict[str, str]:
     return {"CLAUDE_CONFIG_DIR": str(config.CLAUDE_DIR)} if own_login() else {}
 
 
+def finish_login(cli: str, env: dict) -> bool:
+    """After `claude auth login` has run: is Daybreak signed in? If so, note it so its own sign-in is used from now on."""
+    out = subprocess.run([cli, "auth", "status", "--json"], env=env, capture_output=True, text=True, timeout=60).stdout
+    try:
+        status = json.loads(out or "{}")
+    except json.JSONDecodeError:
+        status = {}
+    if not status.get("loggedIn"):
+        return False
+    (config.CLAUDE_DIR / ".signed-in").write_text(json.dumps({"at": time.time(), "method": status.get("authMethod", "")}))
+    return True
+
+
 def daybreak_command() -> str:
     """How to run `daybreak` from a terminal: plain if `install` linked it onto PATH, else the full path."""
     if (Path.home() / ".local/bin/daybreak").exists():
@@ -84,7 +98,8 @@ def daybreak_command() -> str:
 
 
 def auth_fix() -> str:
-    return f"Open Terminal and run `{daybreak_command()} login`. Daybreak picks the new sign-in up on its own."
+    return (f"Press Sign in again on the Daybreak new tab, or open Terminal and run `{daybreak_command()} login`. "
+            "Daybreak picks the new sign-in up on its own.")
 
 
 # --- sleep ---------------------------------------------------------------------

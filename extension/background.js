@@ -51,7 +51,9 @@ async function tick() {
     for (const n of nudges) await showNudge(n);
     const job = await post("/api/bridge/next");
     if (job && job.id) runJob(job);
-    chrome.action.setBadgeText({ text: "" });
+    const open = (await api("/api/needs?count=1").catch(() => ({}))).mine;
+    chrome.action.setBadgeText({ text: open ? String(open) : "" });
+    chrome.action.setBadgeBackgroundColor({ color: "#8a6d1f" });
   } catch (e) {
     if (e.offline) chrome.action.setBadgeText({ text: "off" });
     chrome.action.setBadgeBackgroundColor({ color: "#5a5248" });
@@ -146,6 +148,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (action === "open" && url) await chrome.tabs.create({ url });
     if (action === "brief") await chrome.tabs.create({});
     if (action === "ask" && prompt) await askInPanel(prompt, { tabId: sender.tab?.id });
+    if (action === "signin") {
+      const r = await post("/api/auth/login", { open: false }).catch(() => ({}));
+      if (r.url) await chrome.tabs.create({ url: r.url });
+    }
   })();
   sendResponse(true);
 });

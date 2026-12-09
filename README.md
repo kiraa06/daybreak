@@ -29,15 +29,21 @@ asks for credit.
 
 ## What's on the page
 
-<img src="docs/screenshots/todos-and-updates.jpg" alt="Top to-dos with source links and Ask Daybreak buttons, followed by numbered workstream updates with status tags" width="100%">
+<img src="docs/screenshots/todos-and-updates.jpg" alt="The Needs you list with Draft reply, Not mine and Later on each row, followed by what other people owe you" width="100%">
 
 The brief opens with **Push your work forward**: the one or two moves that would make today count. It arrives with
 the ticket numbers, names and deadlines already filled in, so you don't have to go digging. Next to it sits a yellow
 starburst that says *Let's do it*. Press it and Daybreak starts on the work with you. We tried removing the sticker
 once. It felt wrong.
 
-**Top to-dos** are the loops you owe other people. Each one has a link back to where it came from, and a button that
-hands the job to the assistant.
+**Needs you** is everything you still owe other people: today's to-dos first, then the older asks that are still
+open. It keeps itself current through the day, so an ask that arrives at 2pm is on the list at 2pm. Each row says who
+is waiting and for how long, and links back to where it came from. Tick it when it's done. Press **Later** to put it
+off until tomorrow or next week. Press **Not mine** when Daybreak got it wrong, and it stops bringing you that kind of
+thing. **Draft reply** writes the reply from the thread itself, for you to copy. It never sends anything. The number on
+the toolbar icon is how many rows are open.
+
+**Waiting on others** is the other half: what people owe you, oldest first, with a button to draft the nudge.
 
 **New updates** tells you what moved in each thing you're working on since yesterday. Every item is numbered, carries a
 status tag (*Active*, *Awaiting reply*, *Needs you*), and shows who's involved.
@@ -63,6 +69,11 @@ and never in the evening.
 If you're off in another app, both kinds also arrive as a regular system notification, with **Join** and **Prep notes**
 buttons on the meeting one, so a page you can't see doesn't make you late. The card waits on the page for when you're
 back. (On macOS, allow notifications for your browser under System Settings → Notifications.)
+
+On Friday afternoon Daybreak writes your **week in review**: what you finished, what moved, what is stuck and who you
+are waiting on, with a plain-text version to paste into a weekly plan or a status update. The link sits at the bottom
+of the brief (shift-click it to write a fresh one any day). Change the time with `review = "fri 16:00"` under
+`[schedule]` in `config.toml`, or set it to `"off"`.
 
 <img src="docs/screenshots/side-panel.jpg" alt="The side panel assistant answering 'What should I focus on today?'" width="300" align="right">
 
@@ -116,6 +127,9 @@ A browser window opens. Sign in with the Claude account you use for Claude Code.
 itself, so its background work can never log your terminal out, and logging in or out in your terminal never stops
 Daybreak. (You can skip this step, and Daybreak will borrow your terminal's sign-in instead. It works, but if one of
 its background calls refreshes a stale copy of the shared login, Claude signs you out everywhere.)
+
+When that sign-in expires, the brief and the pop-up show a **Sign in again** button. It opens the same sign-in page in
+your browser, and Daybreak carries on once you finish it. No terminal needed.
 
 **3. Load the extension.** Open `chrome://extensions` (or `edge://`, `brave://`), turn on *Developer mode*, choose
 *Load unpacked*, and pick the folder `install` printed. Keep the new-tab page when the browser asks.
@@ -243,9 +257,11 @@ Issues and pull requests are welcome, especially from people with workflows unli
 - `DAYBREAK_DEV=1 daybreak run` serves the extension pages at `http://127.0.0.1:47821/dev/newtab.html` with a stub
   `chrome` API, so you can work on the UI without reloading anything.
 - `python tests/e2e_extension.py` loads the real extension into a throwaway Chromium profile and checks pairing, the
-  brief, a pop-up and the side panel.
+  brief, the Needs-you list, a pop-up and the side panel.
 - `python tests/test_freshness.py` checks, with a stand-in model, that finished, expired and long-quiet things stay
   out of the brief.
+- `python tests/test_needs.py` checks the Needs-you list (done, later, not mine and undo), reply drafts, the week in
+  review and the sign-in button, also with a stand-in model.
 - `python docs/make_demo.py` regenerates the screenshots above from made-up data. Please keep real accounts out of
   screenshots and issues.
 

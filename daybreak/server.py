@@ -114,6 +114,38 @@ def make_app(app: App) -> web.Application:
         app.brief.mark_todo(r.match_info["id"], bool(body.get("done")))
         return ok(ok=True)
 
+    @routes.get("/api/needs")
+    async def needs(r):
+        if r.query.get("count"):
+            return ok(mine=app.needs.count())
+        return ok(app.needs.list())
+
+    @routes.post("/api/needs/act")
+    async def needs_act(r):
+        body = await r.json()
+        done = app.needs.act(str(body.get("key", "")), str(body.get("action", "")), str(body.get("until") or ""))
+        return ok(ok=done, mine=app.needs.count())
+
+    @routes.post("/api/needs/draft")
+    async def needs_draft(r):
+        body = await r.json()
+        return ok(await app.needs.draft(str(body.get("key", ""))))
+
+    @routes.get("/api/review")
+    async def get_review(_r):
+        return ok(app.state()["review"])
+
+    @routes.post("/api/review/generate")
+    async def gen_review(_r):
+        app.db.put("review_error", None)
+        asyncio.create_task(app.make_review("manual"))
+        return ok(started=True)
+
+    @routes.post("/api/auth/login")
+    async def auth_login(r):
+        body = await r.json() if r.can_read_body else {}
+        return ok(await app.signin.start(open_browser=bool(body.get("open", True))))
+
     @routes.get("/api/meetings")
     async def meetings(r):
         return ok(app.meetings.upcoming(hours=float(r.query.get("hours", 36))))
@@ -250,6 +282,7 @@ def make_app(app: App) -> web.Application:
         row = app.db.one("SELECT path FROM artifacts WHERE id = ?", (aid,))
         if not row or not Path(row["path"]).exists():
             raise web.HTTPNotFound()
+        artifacts.opened(app.db, aid)
         return web.FileResponse(row["path"], headers={
             "Content-Type": "text/html; charset=utf-8",
             "Content-Security-Policy": "default-src 'self' 'unsafe-inline' data: https:; connect-src 'none'"})

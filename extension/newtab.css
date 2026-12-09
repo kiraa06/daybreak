@@ -167,3 +167,6 @@ button { font: inherit; color: inherit; }
   .sticker { position: static; margin-top: 16px; }
   .under { flex-direction: column; gap: 6px; }
 }
+.auth-warn .mini { margin-left: 8px; border-color: #6b5530; color: #fde9b8; background: #2a2116; }
+.foot .link:disabled { cursor: default; color: var(--dim); }
+.auth-alt { margin-top: 6px; font-size: 13px; color: #c9b182; }

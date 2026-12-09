@@ -12,7 +12,7 @@ import aiohttp
 from . import config, prompts
 from .claude import Claude, SleptThrough
 from .db import DB, new_id
-from .pipeline import QUIET_DAYS, day_label, last_activity, loop_id, loop_line, same_task
+from .pipeline import QUIET_DAYS, day_label, last_activity, loop_id, loop_line, not_mine, same_task
 
 log = logging.getLogger("daybreak.brief")
 
@@ -165,6 +165,13 @@ class Brief:
                 out.append(r)
         return out[:30]
 
+    def _set_aside(self, day_iso: str) -> list[tuple[str, str]]:
+        """What the user put off until a later day or said isn't theirs (on the Needs-you list), with why."""
+        out = [(m["text"], f"you put this off until {m['until']}") for m in self.db.all(
+            "SELECT text, until FROM marks WHERE action = 'later' AND until > ?", (day_iso,))]
+        out += [(n["text"], "you said this isn't yours") for n in not_mine(self.db)]
+        return [o for o in out if o[0]]
+
     def _slack_refs(self, slug: str = "", url: str = "") -> list[str]:
         """The Slack conversations behind a claim: the one its link points at, else its workstream's latest."""
         row = self.db.one("SELECT ref FROM items WHERE source = 'slack' AND url = ?", (url,)) if url else None
@@ -285,7 +292,10 @@ class Brief:
         # Re-check what the brief is about to nag about, and settle whatever turned out finished or out of date.
         surfaced, carry = self._surfaced(day_iso), self._carryover(day_iso)
         done = self._done(day_iso, DONE_DAYS)
-        carry = [t for t in carry if not any(same_task(t["text"], d["text"]) for d in done)]
+        aside = self._set_aside(day_iso)
+        carry = [t for t in carry if not any(same_task(t["text"], x) for x in [d["text"] for d in done] + [a[0] for a in aside])]
+        for ws in surfaced:  # a snoozed loop is not re-checked, not shown to the writer and not nagged about
+            ws["loops"] = [l for l in ws["loops"] if not any(same_task(l.get("text", ""), a[0]) for a in aside)]
         checks = await self._verify(surfaced, carry, day)
         settled = []  # found finished or expired this morning
         for ws in surfaced:
@@ -311,7 +321,8 @@ class Brief:
             + (f" · re-checked: still open — {open_checks[t['cid']]['evidence']}" if t["cid"] in open_checks
                else " · not re-checked")
             + (f" · {t['detail']}" if t["detail"] else "") for t in kept) or "(none)"
-        done_text = "\n".join([f"- {d['text']} (ticked done, {d['day']})" for d in done] + [f"- {x}" for x in settled]) or "(none)"
+        done_text = "\n".join([f"- {d['text']} (ticked done, {d['day']})" for d in done] + [f"- {x}" for x in settled]
+                              + [f"- {text} ({why})" for text, why in aside]) or "(none)"
 
         data = await self.claude.complete_json(
             "You write a concise, grounded morning brief. Output one JSON object only.",
@@ -331,7 +342,8 @@ class Brief:
                   (day_iso, json.dumps(data), json.dumps(painting), time.time()))
         self.db.x("DELETE FROM todos WHERE day = ? AND done = 0", (day_iso,))
         # Last line of defence: whatever the model wrote, a to-do the user already ticked is never listed again.
-        finished = [d["text"] for d in self._done(day_iso, CARRY_DAYS)] + [x.split(" (re-checked")[0] for x in settled]
+        finished = ([d["text"] for d in self._done(day_iso, CARRY_DAYS)] + [x.split(" (re-checked")[0] for x in settled]
+                    + [a[0] for a in aside])
         carried = {t["cid"]: t for t in kept}
         since_of = {f"L-{loop_id(l.get('text', ''))}": l.get("since") for ws in surfaced for l in ws["loops"]}
         position = 0
@@ -340,7 +352,7 @@ class Brief:
                 continue
             text = str(t["text"])[:200]
             if any(same_task(text, f) for f in finished):
-                log.info("brief: dropped a to-do that is already done: %s", text)
+                log.info("brief: dropped a to-do that is already done or set aside: %s", text)
                 continue
             loop = str(t.get("loop") or "").strip("[] ")
             origin = carried.get(str(t.get("carry") or "").strip("[] "))
@@ -373,7 +385,7 @@ class Brief:
             return None
         data = json.loads(row["data"])
         data["painting"] = json.loads(row["painting"] or "{}")
-        todos = self.db.all("SELECT id, text, detail, slug, prompt, done, source FROM todos WHERE day = ? ORDER BY position",
+        todos = self.db.all("SELECT id, text, detail, slug, prompt, done, source FROM todos WHERE day = ? AND done != 2 ORDER BY position",
                             (day_iso,))
         for t in todos:
             t["source"] = json.loads(t["source"] or "{}")

@@ -108,7 +108,7 @@ def _link_command(python: str) -> None:
 
 def cmd_login(_args) -> None:
     """Sign Daybreak in to Claude on its own, apart from the login your terminal uses."""
-    from .claude import cli_path, scrub_host_env
+    from .claude import cli_path, finish_login, scrub_host_env
     scrub_host_env()
     config.CLAUDE_DIR.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "CLAUDE_CONFIG_DIR": str(config.CLAUDE_DIR)}
@@ -116,15 +116,8 @@ def cmd_login(_args) -> None:
     print("Signing Daybreak in to Claude. A browser window will open: use the Claude account you use for Claude Code.\n"
           "This sign-in is Daybreak's own, so it can't log your terminal out (or the other way round).\n")
     subprocess.run([cli, "auth", "login", "--claudeai"], env=env)
-    out = subprocess.run([cli, "auth", "status", "--json"], env=env, capture_output=True, text=True).stdout
-    try:
-        status = json.loads(out or "{}")
-    except json.JSONDecodeError:
-        status = {}
-    marker = config.CLAUDE_DIR / ".signed-in"
-    if not status.get("loggedIn"):
+    if not finish_login(cli, env):
         sys.exit("Daybreak isn't signed in yet. Run `daybreak login` again to retry.")
-    marker.write_text(json.dumps({"at": time.time(), "method": status.get("authMethod", "")}))
     print("\nDaybreak is signed in. The helper picks this up on its next Claude call; nothing to restart.")
 
 

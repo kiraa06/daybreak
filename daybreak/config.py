@@ -44,6 +44,7 @@ work_hours = ["08:00", "20:00"]                   # background refreshes only ru
 meeting_prep_lead_minutes = 45                    # build prep notes this long before a meeting
 meeting_nudges = [5, 0]                           # pop-ups this many minutes before start
 max_proactive_nudges_per_hour = 3
+review = "fri 16:00"                              # when the week in review is written; "off" to skip it
 
 [sources]
 gmail = true
@@ -71,6 +72,16 @@ def _hhmm(value: str) -> tuple[int, int]:
     return int(h), int(m)
 
 
+def parse_review(value: str) -> tuple[str, tuple[int, int]] | None:
+    """'fri 16:00' → ('fri', (16, 0)); 'off', blank or anything unreadable → None."""
+    parts = str(value or "").strip().lower().split()
+    days = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+    try:
+        return (parts[0][:3], _hhmm(parts[1])) if len(parts) == 2 and parts[0][:3] in days else None
+    except ValueError:
+        return None
+
+
 @dataclass
 class Config:
     name: str = ""
@@ -82,6 +93,7 @@ class Config:
     meeting_prep_lead_minutes: int = 45
     meeting_nudges: list[int] = field(default_factory=lambda: [5, 0])
     max_proactive_nudges_per_hour: int = 3
+    review: tuple[str, tuple[int, int]] | None = ("fri", (16, 0))
     gmail: bool = True
     atlassian: bool = True
     drive: bool = True
@@ -140,6 +152,7 @@ def load() -> Config:
         meeting_prep_lead_minutes=int(sched.get("meeting_prep_lead_minutes", 45)),
         meeting_nudges=[int(x) for x in sched.get("meeting_nudges", [5, 0])],
         max_proactive_nudges_per_hour=int(sched.get("max_proactive_nudges_per_hour", 3)),
+        review=parse_review(sched.get("review", "fri 16:00")),
         gmail=bool(src.get("gmail", True)),
         atlassian=bool(src.get("atlassian", True)),
         drive=bool(src.get("drive", True)),

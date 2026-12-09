@@ -11,12 +11,15 @@ from . import config, osutil, prompts
 from .bridge import Bridge
 from .brief import Brief
 from .chat import ChatManager
-from .claude import Claude, SleptThrough, auth_fix, awake_for, note_time, scrub_host_env, slept_since
+from .claude import Claude, SleptThrough, auth_fix, awake_for, daybreak_command, note_time, scrub_host_env, slept_since
 from .db import DB
 from .meetings import Meetings
-from .pipeline import Pipeline
+from .needs import Needs
+from .pipeline import Pipeline, not_mine_lines
+from .review import Review
 from .scheduled import Schedules
 from .sensors import Sensors
+from .signin import SignIn
 
 log = logging.getLogger("daybreak")
 
@@ -34,9 +37,13 @@ class App:
         self.brief = Brief(self.cfg, self.db, self.claude, lambda: self.me, self.bridge)
         self.meetings = Meetings(self.cfg, self.db, self.claude, lambda: self.me)
         self.schedules = Schedules(self.cfg, self.db, self.claude, lambda: self.me)
+        self.needs = Needs(self.cfg, self.db, self.claude, lambda: self.me, self.brief)
+        self.review = Review(self.cfg, self.db, self.claude, lambda: self.me, self.brief)
+        self.signin = SignIn(self._signed_in)
         self.chat = ChatManager(self)
         self.sense_lock = asyncio.Lock()
         self.brief_lock = asyncio.Lock()
+        self.review_lock = asyncio.Lock()
         self.meeting_lock = asyncio.Lock()
         self.activity: dict[str, str] = {}
         self.tasks: list[asyncio.Task] = []
@@ -57,10 +64,26 @@ class App:
             state["alerted"] = now
             log.warning("Claude sign-in failed: %s", message[:200])
             osutil.notify("Daybreak", "Claude sign-in expired", auth_fix().replace("`", ""))
-            nid = self.db.add_nudge("auth", "Claude sign-in expired", auth_fix(), {}, ttl=3 * 3600, dedupe=f"auth:{int(now)}")
+            nid = self.db.add_nudge("auth", "Claude sign-in expired", "Daybreak can't read your sources until you sign in again.",
+                                    {"signin": True}, ttl=3 * 3600, dedupe=f"auth:{int(now)}")
             if nid:  # the desktop notification already went out; don't send a second one from the fallback loop
                 self.db.x("UPDATE nudges SET os_notified = 1 WHERE id = ?", (nid,))
         self.db.put("claude_auth", state)
+
+    def _needs_count(self) -> int:
+        try:
+            return self.needs.count()
+        except Exception:  # the count is a nicety; the page that asks for it must still load
+            log.exception("could not count the Needs-you list")
+            return 0
+
+    def _signed_in(self, ok: bool) -> None:
+        """The Sign in again button finished. On success, clear the warning so the next loop writes what was missed."""
+        if ok:
+            log.info("Claude sign-in renewed from the button")
+            self.db.put("claude_auth", {"ok": True, "at": time.time()})
+            self.db.put("brief_error", None)
+            self.db.x("UPDATE nudges SET dismissed_at = ? WHERE kind = 'auth' AND dismissed_at IS NULL", (time.time(),))
 
     @property
     def me(self) -> str:
@@ -169,7 +192,8 @@ class App:
         try:
             out = await self.claude.complete_json(
                 "You decide which work events deserve an interrupting notification. Output JSON only.",
-                prompts.fill(prompts.PROACTIVE_FILTER, me=self.me, cap=min(cap, 2), events=lines),
+                prompts.fill(prompts.PROACTIVE_FILTER, me=self.me, cap=min(cap, 2), events=lines,
+                             not_mine=not_mine_lines(self.db)),
                 fast=True, label="proactive")
         except Exception as e:
             log.warning("proactive filter failed: %s", e)
@@ -182,6 +206,28 @@ class App:
             self.db.add_nudge("followup", str(n.get("title", "Needs you"))[:90], str(n.get("body", ev["text"]))[:240],
                               {"url": ev["url"], "prompt": n.get("prompt", ""), "ref": ev["ref"]},
                               ttl=3 * 3600, dedupe=f"followup:{ev['ref']}:{ev['kind']}")
+
+    async def make_review(self, reason: str = "scheduled", due: datetime | None = None) -> str | None:
+        if self.review_lock.locked():
+            return None
+        async with self.review_lock:
+            run = self.db.run_start(f"review:{reason}")
+            self.activity["review"] = "Writing your week in review"
+            try:
+                aid = await self.review.generate(due=due)
+                self.db.put("review_error", None)
+                self.db.run_end(run, "ok")
+                return aid
+            except SleptThrough as e:
+                self.db.run_end(run, "interrupted", str(e))
+                return None
+            except Exception as e:
+                log.exception("week in review failed")
+                self.db.run_end(run, "failed", str(e))
+                self.db.put("review_error", {"at": time.time(), "error": str(e)[:500]})
+                return None
+            finally:
+                self.activity.pop("review", None)
 
     # -- loops -------------------------------------------------------------------
     async def _loop(self, name: str, every: float, fn, *, settled: bool = False) -> None:
@@ -217,6 +263,12 @@ class App:
             return  # back off after a failure
         await self.make_brief()
 
+    async def _review_tick(self) -> None:
+        due = self.review.due(self.cfg.now())
+        if not due or time.time() - ((self.db.get("review_error") or {}).get("at", 0)) < 30 * 60:
+            return  # not time yet, already written, or backing off after a failure
+        await self.make_review("scheduled", due)
+
     async def _meeting_tick(self) -> None:
         if self.meeting_lock.locked():
             return
@@ -244,6 +296,7 @@ class App:
             asyncio.create_task(self._loop("brief", 60, self._brief_tick, settled=True)),
             asyncio.create_task(self._loop("meetings", 60, self._meeting_tick, settled=True)),
             asyncio.create_task(self._loop("schedules", 30, self.schedules.tick, settled=True)),
+            asyncio.create_task(self._loop("review", 300, self._review_tick, settled=True)),
             asyncio.create_task(self._loop("os-notify", 30, self._os_notify_tick)),
             asyncio.create_task(self._loop("chat-reap", 300, self.chat.reap)),
         ]
@@ -261,5 +314,7 @@ class App:
             "slack_workspaces": self.db.get("slack_workspaces", []),
             "brief_time": datetime.now().replace(hour=self.cfg.brief_time[0], minute=self.cfg.brief_time[1]).strftime("%-I:%M %p"),
             "brief_error": self.db.get("brief_error"), "claude": self.claude.stats,
-            "claude_auth": self.db.get("claude_auth") or {"ok": True}, "auth_fix": auth_fix(),
+            "claude_auth": self.db.get("claude_auth") or {"ok": True}, "auth_fix": auth_fix(), "login_command": f"{daybreak_command()} login",
+            "signin": self.signin.state(), "needs": self._needs_count(),
+            "review": {**self.review.last(), "busy": "review" in self.activity, "error": self.db.get("review_error")},
         }

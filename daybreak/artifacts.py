@@ -28,6 +28,9 @@ a { color: var(--accent); }
 table { border-collapse: collapse; width: 100%; } td, th { border-bottom:1px solid var(--line); padding: 8px; text-align:left; }
 .people li strong { color: var(--ink); }
 .meta { color: var(--muted); font-size: 14px; }
+pre.plain { white-space: pre-wrap; background: var(--card); border:1px solid var(--line); border-radius: 16px; padding: 18px 22px; font: 14px/1.6 "SF Mono", Menlo, monospace; color: #ddd8cc; }
+button.copy { background: var(--ink); color: #151413; border: 0; border-radius: 10px; padding: 9px 16px; font: 600 14px/1 inherit; cursor: pointer; }
+li .meta { margin-left: 6px; }
 """
 
 
@@ -95,3 +98,38 @@ def render_prep(meeting: dict, prep: dict, when: str) -> str:
         if lis:
             parts.append(f"<h2>Links</h2><ul>{lis}</ul>")
     return wrap_page(meeting.get("title", "Meeting"), "Meeting prep", "".join(parts))
+
+
+def opened(db: DB, artifact_id: str) -> None:
+    """Count a page being opened, so it's possible to tell which kinds of page get read."""
+    row = db.one("SELECT meta FROM artifacts WHERE id = ?", (artifact_id,))
+    if row:
+        meta = json.loads(row["meta"] or "{}")
+        meta.update(opens=int(meta.get("opens", 0)) + 1, opened=time.time())
+        db.x("UPDATE artifacts SET meta = ? WHERE id = ?", (json.dumps(meta), artifact_id))
+
+
+def render_review(data: dict, title: str, when: str) -> str:
+    e = html.escape
+
+    def rows(key: str, head: str, line) -> str:
+        lis = "".join(f"<li>{line(i)}</li>" for i in data.get(key) or [] if isinstance(i, dict))
+        return f"<h2>{head}</h2><ul>{lis}</ul>" if lis else ""
+
+    titled = lambda i: (f"<strong>{e(str(i.get('title', '')))}</strong>"  # noqa: E731
+                        + (f" — {e(str(i['detail']))}" if i.get("detail") else "")
+                        + (f"<span class='meta'>{e(str(i['when']))}</span>" if i.get("when") else ""))
+    parts = [f"<p class='meta'>{e(when)}</p>"]
+    if data.get("headline"):
+        parts.append(f"<p class='lede'>{e(str(data['headline']))}</p>")
+    parts += [rows("done", "Done", titled), rows("moved", "In progress", titled), rows("stuck", "Stuck", titled),
+              rows("waiting", "Waiting on others", lambda i: f"<strong>{e(str(i.get('who', '')))}</strong> — "
+                   f"{e(str(i.get('what', '')))}" + (f"<span class='meta'>since {e(str(i['since']))}</span>" if i.get("since") else ""))]
+    nxt = _list(data.get("next"))
+    if nxt:
+        parts.append(f"<h2>Next week</h2>{nxt}")
+    if str(data.get("text") or "").strip():
+        parts.append("<h2>As plain text</h2><p><button class='copy' onclick=\"navigator.clipboard.writeText("
+                     "document.getElementById('plain').textContent).then(() => this.textContent = 'Copied')\">Copy</button></p>"
+                     f"<pre class='plain' id='plain'>{e(str(data['text']))}</pre>")
+    return wrap_page(title, "Week in review", "".join(parts))

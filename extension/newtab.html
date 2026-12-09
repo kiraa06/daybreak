@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>New Tab</title>
   <link rel="stylesheet" href="newtab.css">
+  <link rel="stylesheet" href="needs.css">
 </head>
 <body>
   <header class="top">
@@ -36,8 +37,13 @@
     </section>
 
     <section class="row" id="todo-row">
-      <div class="row-head"><h2>Top to-dos</h2><div class="meta" id="todo-progress"></div></div>
+      <div class="row-head"><h2>Needs you</h2><div class="meta" id="todo-progress"></div></div>
       <div class="row-body"><ul class="todos" id="todos"></ul></div>
+    </section>
+
+    <section class="row" id="waiting-row" hidden>
+      <div class="row-head"><h2>Waiting on others</h2><div class="meta" id="waiting-meta"></div></div>
+      <div class="row-body"><ul class="todos" id="waiting"></ul></div>
     </section>
 
     <section class="row" id="updates-row">
@@ -85,6 +91,7 @@
     <div class="auth-warn" id="auth-warn" hidden></div>
     <span id="status"></span>
     <span class="foot-actions">
+      <button id="review" class="link" title="Opens the latest one. Shift-click to write a fresh one now.">Week in review</button>
       <button id="refresh" class="link">Refresh brief</button>
       <button id="open-chat" class="link">Ask Daybreak</button>
       <button id="settings" class="link">Settings</button>

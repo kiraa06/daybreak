@@ -1,5 +1,6 @@
 import { api, stream } from "./api.js";
 import { renderMarkdown } from "./md.js";
+import { mountNeeds } from "./needs.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -178,6 +179,7 @@ chrome.tabs.onActivated.addListener(updatePageLabel);
 chrome.tabs.onUpdated.addListener((_id, info) => info.title && updatePageLabel());
 
 welcome();
+mountNeeds({ mine: $("needs"), meta: $("needs-meta"), box: $("needs-box"), compact: true, limit: 5 });
 loadHistory();
 updatePageLabel();
 takePending();

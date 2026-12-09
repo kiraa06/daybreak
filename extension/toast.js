@@ -50,6 +50,9 @@ export function renderToast(n) {
   } else if (n.kind === "brief") {
     html = `<div class="tag">Daybreak</div><div class="row"><div class="title">${esc(n.title)} is ready</div><button class="x" data-a="close">×</button></div>
       <div class="body">${esc(n.body)}</div><div class="actions"><button class="b" data-a="dismiss">Later</button><button class="b primary" data-a="brief">Open brief</button></div>`;
+  } else if (n.kind === "auth") {
+    html = `<div class="tag">Daybreak</div><div class="row"><div class="title">${esc(n.title)}</div><button class="x" data-a="close">×</button></div>
+      <div class="body">${esc(n.body)}</div><div class="actions"><button class="b" data-a="dismiss">Later</button><button class="b primary" data-a="signin">Sign in again</button></div>`;
   } else {
     html = `<div class="tag">${n.kind === "followup" ? "Needs you" : "Daybreak"}</div><div class="row"><div class="title">${esc(n.title)}</div><button class="x" data-a="close">×</button></div>
       <div class="body">${esc(n.body)}</div><div class="actions"><button class="b" data-a="dismiss">Ignore</button>
@@ -65,6 +68,7 @@ export function renderToast(n) {
     if (a === "open") send("open", { url: p.url });
     if (a === "ask") send("ask", { prompt: p.prompt });
     if (a === "brief") send("brief");
+    if (a === "signin") send("signin");
     if (a === "dismiss") send("dismiss");
     close();
   });

@@ -25,6 +25,7 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 DORMANT_DAYS = 7   # nothing real for this long: the workstream drops out of routing
 QUIET_DAYS = 5     # nothing real for this long: not worth putting in front of the user (covers a long weekend)
 CLOSED_KEEP_DAYS = 21
+NOT_MINE_DAYS = 60  # how long "that isn't mine" is remembered
 # A shared document merely being edited says nothing about the work. It can sit in a workstream, but it is not news.
 AMBIENT = "(e.source = 'drive' AND e.kind = 'context')"
 _FILLER = {"the", "a", "an", "to", "for", "of", "on", "in", "with", "and", "your", "you", "about", "from", "at", "is",
@@ -67,6 +68,18 @@ def same_task(a: str, b: str) -> bool:
         return False
     common = len(x & y)
     return common / len(x | y) >= 0.6 or (min(len(x), len(y)) >= 3 and common / min(len(x), len(y)) >= 0.8)
+
+
+def not_mine(db: DB) -> list[dict]:
+    """Asks the user said aren't theirs to do, newest first. Nothing may hand one of these back to them."""
+    cutoff = time.time() - NOT_MINE_DAYS * 86400
+    return [n for n in reversed(db.get("not_mine", []) or []) if n.get("at", 0) >= cutoff and n.get("text")]
+
+
+def not_mine_lines(db: DB, slug: str = "", limit: int = 12) -> str:
+    rows = not_mine(db)
+    rows = [n for n in rows if slug and n.get("slug") == slug] + [n for n in rows if not (slug and n.get("slug") == slug)]
+    return "\n".join(f"- {n['text']}" + (f" (asked by {n['who']})" if n.get("who") else "") for n in rows[:limit]) or "(none)"
 
 
 def loop_line(loop: dict) -> str:
@@ -203,7 +216,8 @@ class Pipeline:
             out = await self.claude.complete_json(
                 "You maintain one workstream summary. Output one JSON object only.",
                 prompts.fill(prompts.SYNTHESIS, me=self.me, now=self.cfg.now().strftime("%A %-d %B %Y, %H:%M"),
-                             today=today, prior=prior, members=member_lines, events=event_lines),
+                             today=today, prior=prior, members=member_lines, events=event_lines,
+                             not_mine=not_mine_lines(self.db, slug)),
                 label=f"synth:{slug}")
         except Exception as e:
             log.warning("synthesis %s failed: %s", slug, e)
@@ -213,6 +227,8 @@ class Pipeline:
         now = time.time()
         state = out.get("state") if out.get("state") in ("active", "waiting", "done") else "active"
         known = {loop_id(l.get("text", "")): l for l in prior_loops}
+        mine = {"me", "i", self.me.lower(), self.me.lower().split(" ")[0]}
+        set_aside = [n["text"] for n in not_mine(self.db)]
         loops = []
         for l in out.get("open_loops") or []:
             if not isinstance(l, dict) or not str(l.get("text", "")).strip():
@@ -221,8 +237,14 @@ class Pipeline:
             since = str(l.get("since") or "")[:10]
             if not DATE_RE.match(since) or since > today:  # a loop keeps its date; a brand-new one starts today
                 since = known[loop_id(text)].get("since", "") if loop_id(text) in known else today
-            loops.append({"kind": str(l.get("kind", "request"))[:20], "who": str(l.get("who", ""))[:80],
-                          "to": str(l.get("to", ""))[:80], "text": text, "since": since})
+            who = str(l.get("who", ""))[:80]
+            if who.strip().lower() in mine and any(same_task(text, t) for t in set_aside):
+                continue  # the user already said this one isn't theirs
+            ref = str(l.get("ref") or "")
+            if ref not in refs:  # where it was raised, so the list can link to it; a loop keeps the one it had
+                ref = known[loop_id(text)].get("ref", "") if loop_id(text) in known else ""
+            loops.append({"kind": str(l.get("kind", "request"))[:20], "who": who, "to": str(l.get("to", ""))[:80],
+                          "text": text, "since": since, "ref": ref})
         self.db.x("UPDATE workstreams SET title = ?, overview = ?, state = ?, open_loops = ?, closed = ?, updated = ? "
                   "WHERE slug = ?",
                   (str(out.get("title") or ws["title"] or slug)[:120], str(out.get("overview", ""))[:1500], state,

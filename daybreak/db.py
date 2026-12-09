@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS workstreams (
     title TEXT DEFAULT '',
     overview TEXT DEFAULT '',
     state TEXT DEFAULT 'active',     -- active | waiting | done | dormant
-    open_loops TEXT DEFAULT '[]',    -- JSON list of {kind, who, to, text, since}
+    open_loops TEXT DEFAULT '[]',    -- JSON list of {kind, who, to, text, since, ref}
     created REAL NOT NULL,
     updated REAL NOT NULL
 );
@@ -97,8 +97,21 @@ CREATE TABLE IF NOT EXISTS todos (
     detail TEXT DEFAULT '',
     slug TEXT DEFAULT '',
     prompt TEXT DEFAULT '',
-    done INTEGER DEFAULT 0,
+    done INTEGER DEFAULT 0,          -- 1 = ticked done, 2 = set aside as not the user's
     position INTEGER DEFAULT 0
+);
+
+-- What the user said about something on the Needs-you list, and any reply drafted for it.
+CREATE TABLE IF NOT EXISTS marks (
+    key TEXT PRIMARY KEY,            -- loop:<slug>:<loop id> | todo:<id> | nudge:<id>
+    action TEXT DEFAULT '',          -- done | not_mine | drop | later ('' = only a draft so far)
+    until TEXT DEFAULT '',           -- later: the day it comes back
+    text TEXT DEFAULT '',
+    who TEXT DEFAULT '',
+    slug TEXT DEFAULT '',
+    draft TEXT DEFAULT '',           -- JSON {reply, where, note, at}
+    extra TEXT DEFAULT '{}',         -- what to put back on undo
+    at REAL NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS meetings (
